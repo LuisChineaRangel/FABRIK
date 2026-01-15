@@ -37,12 +37,10 @@ class KinematicChain:
         self.th = th.astype(np.float64)
         self.prismatic = prismatic.astype(bool)
 
-        # Initialize internal storage
         self.prismatic_axes = np.zeros((len(prismatic), 2), dtype=np.float64)
         self.joints = self._build_kinematic_chain(self.a, self.th, self.prismatic)
         self.lengths = self.compute_lengths()
 
-        # Handle limits
         num_links = len(self.lengths)
         self.theta_lim = (
             theta_lim if theta_lim is not None

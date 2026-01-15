@@ -1,8 +1,10 @@
+import time
 import numpy as np
 import matplotlib.pyplot as plt
-from typing import Optional
+from typing import Tuple
 from fabrik.chain import KinematicChain as KC
 from utils.visualization import show_robot
+
 
 class FABRIKSolver:
     """
@@ -30,115 +32,129 @@ class FABRIKSolver:
             debug: If True, shows intermediate backward steps.
             interactive: If True, waits for user input after each iteration.
         """
+        bounds = self.get_workspace_bounds(chain)
         # Initial visualization setup
-        fig, ax = show_robot(chain, target, debug=debug, interactive=interactive)
+        fig, ax = show_robot(chain, target, debug=debug, interactive=interactive, workspace_bounds=bounds)
 
         # Store the base position (root) to keep it fixed during the forward pass
         root_origin = np.array(chain.joints[0], dtype=np.float64)
 
+        if not self.is_reachable(chain, target):
+            print("⚠️  Target is unreachable. Exiting solver.")
+            return
+
         print("-" * 50)
-        print(f"🚀 Starting FABRIK Solver | Target: {target}")
+        print(f"Starting FABRIK Solver | Target: {target}")
+        timer = time.time()
+        finished = False
+        limit_reached = False
 
         for iteration in range(max_iterations):
-            # 1. Backward Pass (Reaching toward target)
-            self.backward_pass(chain, target, eps)
-            backward_ghost = chain.joints.copy() if debug else None
+            self.forward_pass(chain, target, eps)
+            forward_ghost = chain.joints.copy() if debug else None
+            self.backward_pass(chain, root_origin, eps)
 
-            # 2. Forward Pass (Reaching back to base)
-            self.forward_pass(chain, root_origin, eps)
-
-            # 3. Error Calculation
             end_effector = chain.joints[-1]
             current_error = np.linalg.norm(end_effector - target)
+            current_sim_time = time.time() - timer
 
-            # Update Visualization
+            if current_error <= eps:
+                finished = True
+
+            if iteration == max_iterations - 1 and not finished:
+                limit_reached = True
+
             fig, ax = show_robot(
-                chain, target,
-                ghost_joints=backward_ghost,
-                fig=fig, ax=ax,
+                chain,
+                target,
+                ghost_joints=forward_ghost,
+                fig=fig,
+                ax=ax,
                 debug=debug,
                 interactive=interactive,
                 iteration=iteration + 1,
-                error=float(current_error)
+                error=float(current_error),
+                time_elapsed=current_sim_time,
+                finished=finished,
+                limit_reached=limit_reached,
+                workspace_bounds=bounds,
             )
 
             if current_error <= eps:
-                print(f"✅ CONVERGED: Iteration {iteration + 1} | Error: {current_error:.6f}m")
+                print(
+                    f"✅ CONVERGED: Iteration {iteration + 1} | Error: {current_error:.6f}m"
+                )
                 plt.waitforbuttonpress()
                 break
 
-            # Monitoring specific joint behavior (example: second joint prismatic)
             if chain.prismatic[1]:
-                extension = np.linalg.norm(chain.joints[2] - chain.joints[1]) - chain.a[1]
-                print(f"Iter {iteration+1:03d} | Error: {current_error:.4f} | Extension q1: {extension:.4f}")
+                extension = (
+                    np.linalg.norm(chain.joints[2] - chain.joints[1]) - chain.a[1]
+                )
+                print(
+                    f"Iter {iteration+1:03d} | Error: {current_error:.4f} | Extension q1: {extension:.4f}"
+                )
 
         else:
             print(f"⚠️  LIMIT REACHED: Finished with error {current_error:.6f}")
             plt.waitforbuttonpress()
 
-    def backward_pass(self, chain: KC, target: np.ndarray, eps: float) -> None:
+    def forward_pass(self, chain: KC, target: np.ndarray, eps: float) -> None:
         """
-        Backward iteration: Pulls the chain from the end-effector to the base.
+        Forward iteration: Pulls the chain from the end-effector to the base.
         """
         joints = chain.joints
         joints[-1] = np.array(target, dtype=np.float64)
 
         for i in reversed(range(chain.get_num_joints())):
-            vector = joints[i] - joints[i+1]
+            vector = joints[i] - joints[i + 1]
             distance = np.linalg.norm(vector)
-
-            # Avoid division by zero using epsilon
             if distance > eps:
                 direction = vector / distance
-                joints[i] = joints[i+1] + direction * chain.lengths[i]
+                joints[i] = joints[i + 1] + direction * chain.lengths[i]
             else:
-                # If joints collapse, nudge them slightly to maintain a vector
-                joints[i] = joints[i+1] + np.array([eps, 0.0], dtype=np.float64)
+                joints[i] = joints[i + 1] + np.array([eps, 0.0], dtype=np.float64)
 
-    def forward_pass(self, chain: KC, root: np.ndarray, eps: float) -> None:
+    def backward_pass(self, chain: KC, root: np.ndarray, eps: float) -> None:
         """
-        Forward iteration: Fixes the base and aligns joints toward the target.
+        Backward iteration: Fixes the base and aligns joints toward the target.
         """
         joints = chain.joints
         joints[0] = np.array(root, dtype=np.float64)
 
         for i in range(chain.get_num_joints()):
-            # Define reference vector for relative angles
             if i > 0:
-                prev_vector = joints[i] - joints[i-1]
+                prev_vector = joints[i] - joints[i - 1]
             else:
                 prev_vector = np.array([1.0, 0.0], dtype=np.float64)
 
-            # Validate reference vector
             norm_prev = np.linalg.norm(prev_vector)
             if norm_prev < eps:
                 prev_vector = np.array([1.0, 0.0], dtype=np.float64)
                 norm_prev = 1.0
 
-            current_vector = joints[i+1] - joints[i]
+            current_vector = joints[i + 1] - joints[i]
 
             if chain.prismatic[i]:
-                # Prismatic joints follow a fixed axis relative to the previous link
                 angle = chain.th[i]
                 cos_a, sin_a = np.cos(angle), np.sin(angle)
                 rot_matrix = np.array([[cos_a, -sin_a], [sin_a, cos_a]])
 
-                # Align axis with the chain's orientation
                 axis = rot_matrix @ (prev_vector / norm_prev)
-                joints[i+1] = self.clamp_prismatic(
-                    joints[i], joints[i+1], chain.a[i], axis, chain.q_lim[i]
+                joints[i + 1] = self.clamp_prismatic(
+                    joints[i], joints[i + 1], chain.a[i], axis, chain.q_lim[i]
                 )
             else:
-                # Revolute joints clamp based on angular limits
                 if np.linalg.norm(current_vector) < eps:
                     direction = prev_vector / norm_prev
                 else:
-                    direction = self.clamp_angles(prev_vector, current_vector, chain.theta_lim[i])
+                    direction = self.clamp_angles(
+                        prev_vector, current_vector, chain.theta_lim[i]
+                    )
 
-                joints[i+1] = joints[i] + direction * chain.lengths[i]
+                joints[i + 1] = joints[i] + direction * chain.lengths[i]
 
-            # Update actual length (crucial for prismatic variable distance)
-            chain.lengths[i] = np.linalg.norm(joints[i+1] - joints[i])
+            chain.lengths[i] = np.linalg.norm(joints[i + 1] - joints[i])
 
     def clamp_angles(
         self, prev_vector: np.ndarray, curr_vector: np.ndarray, theta_lim: np.ndarray
@@ -149,7 +165,9 @@ class FABRIKSolver:
         angle_ref = np.arctan2(prev_vector[1], prev_vector[0])
         angle_curr = np.arctan2(curr_vector[1], curr_vector[0])
 
-        delta = np.arctan2(np.sin(angle_curr - angle_ref), np.cos(angle_curr - angle_ref))
+        delta = np.arctan2(
+            np.sin(angle_curr - angle_ref), np.cos(angle_curr - angle_ref)
+        )
         clamped_delta = np.clip(delta, theta_lim[0], theta_lim[1])
 
         final_angle = angle_ref + clamped_delta
@@ -161,36 +179,53 @@ class FABRIKSolver:
         target_pos: np.ndarray,
         min_len: float,
         axis: np.ndarray,
-        q_lim: np.ndarray
+        q_lim: np.ndarray,
     ) -> np.ndarray:
         """
         Calculates the position of a prismatic joint constrained to an axis and limits.
         """
-        # Vector from base to requested position
         request_vector = target_pos - base_pos
-
-        # Project request onto the sliding axis (Total Distance = min_len + q)
         total_dist = np.dot(request_vector, axis)
-
-        # Clamp the extension part 'q'
         q_ext = total_dist - min_len
         q_clamped = np.clip(q_ext, q_lim[0], q_lim[1])
 
         return base_pos + axis * (min_len + q_clamped)
 
-    def is_reachable(self, chain: KC, target: np.ndarray) -> bool:
+    def get_workspace_bounds(
+        self, chain: KC
+    ) -> Tuple[float, float, Tuple[float, float]]:
         """
-        Checks if the target is within the workspace limits.
+        Calculates the mathematical boundaries of the workspace.
+        Returns: (min_radius, max_radius, (angle_min_deg, angle_max_deg))
         """
-        max_reach = 0.0
-        for i in range(chain.get_num_joints()):
-            if chain.prismatic[i]:
-                max_reach += chain.a[i] + chain.q_lim[i][1]
-            else:
-                max_reach += chain.lengths[i]
+        # Calculate Maximum Extension
+        max_reach = np.sum(chain.a + chain.q_lim[:, 1])
 
+        # Calculate Minimum Extension
+        all_min_lengths = chain.a + chain.q_lim[:, 0]
+        longest_link = np.max(all_min_lengths)
+        others_sum = np.sum(all_min_lengths) - longest_link
+        min_reach = max(0.0, longest_link - others_sum)
+
+        # Calculate Angular Limits
+        th_min_deg, th_max_deg = np.rad2deg(chain.theta_lim[0])
+
+        return min_reach, max_reach, (th_min_deg, th_max_deg)
+
+    def is_reachable(self, chain: KC, target: np.ndarray) -> bool:
         dist = np.linalg.norm(target - chain.joints[0])
-        if dist > max_reach:
-            print(f"❌ OUT OF REACH: Target at {dist:.2f}m, Max reach {max_reach:.2f}m")
+        min_r, max_r, angles = self.get_workspace_bounds(chain)
+
+        if dist > max_r:
+            print(f"❌ TOO FAR: {dist:.2f}m > Max {max_r:.2f}m")
             return False
+        if dist < min_r:
+            print(f"❌ TOO CLOSE: {dist:.2f}m < Min {min_r:.2f}m")
+            return False
+
+        target_angle = np.rad2deg(np.arctan2(target[1], target[0]))
+        if not (angles[0] <= target_angle <= angles[1]):
+            print(f"❌ ANGLE LIMIT: {target_angle:.1f}° not in {angles}")
+            return False
+
         return True

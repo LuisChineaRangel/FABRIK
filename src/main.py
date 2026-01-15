@@ -35,6 +35,36 @@ ROBOT_CONFIG = [
     },
 ]
 
+ROBOT_CONFIG = [
+    {
+        "length": 10.0, "angle": 0.0, "is_prismatic": False,
+        "th_lim": (-90, 90), "q_lim": (0, 0)
+    },
+    {
+        "length": 2.0, "angle": 0.0, "is_prismatic": True,
+        "th_lim": (0, 0), "q_lim": (1.0, 8.0)
+    },
+    {
+        "length": 4.0, "angle": 45.0, "is_prismatic": False,
+        "th_lim": (-20, 160), "q_lim": (0, 0)
+    },
+    {
+        "length": 1.0, "angle": 0.0, "is_prismatic": True,
+        "th_lim": (0, 0), "q_lim": (0.0, 4.0)
+    },
+    {
+        "length": 3.0, "angle": -30.0, "is_prismatic": False,
+        "th_lim": (-150, 10), "q_lim": (0, 0)
+    },
+    {
+        "length": 0.5, "angle": 0.0, "is_prismatic": True,
+        "th_lim": (0, 0), "q_lim": (0.0, 2.0)
+    },
+    {
+        "length": 1.5, "angle": 0.0, "is_prismatic": False,
+        "th_lim": (-180, 180), "q_lim": (0, 0)
+    },
+]
 
 def main() -> None:
     """
@@ -45,11 +75,9 @@ def main() -> None:
         description="FABRIK Kinematics Solver - 2D Robot Arm Simulation"
     )
 
-    # Positional Arguments (Target Coordinates)
     parser.add_argument("x_target", type=float, help="Target X coordinate")
     parser.add_argument("y_target", type=float, help="Target Y coordinate")
 
-    # Optional Configuration
     parser.add_argument(
         "--eps",
         type=float,
@@ -75,11 +103,9 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    # Initialize target and robot
     target_pos = np.array([args.x_target, args.y_target], dtype=np.float64)
     robot = RobotArm(ROBOT_CONFIG)
 
-    # Execute Movement
     success = robot.move_to(
         target=target_pos,
         eps=args.eps,
@@ -88,7 +114,6 @@ def main() -> None:
         interactive=args.interactive,
     )
 
-    # Output final state
     if success:
         robot.print_status()
     else:
